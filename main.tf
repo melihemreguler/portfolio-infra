@@ -1,61 +1,87 @@
-# Provisions the *platform* layer of the cluster on a fresh Hetzner server:
-#   1. k3s (control-plane + bundled Traefik / ServiceLB / local-path / CoreDNS)
-#   2. cert-manager
-#   3. Let's Encrypt ClusterIssuers (prod + staging)
-#
-# Application workloads (portfolio, turknet, ...) are intentionally NOT managed
-# here -- they live in their own repos / manifests and are deployed on top of
-# this base. Everything below is idempotent and safe to re-run.
+terraform {
+  required_version = ">= 1.0"
 
-locals {
-  ssh_key = pathexpand(var.ssh_key_path)
+  required_providers {
+    null = {
+      source  = "hashicorp/null"
+      version = "~> 3.2"
+    }
+  }
 }
 
-resource "null_resource" "cluster" {
-  # Re-run provisioning whenever the bootstrap inputs change.
-  triggers = {
-    k3s_version          = var.k3s_version
-    cert_manager_version = var.cert_manager_version
-    acme_email           = var.acme_email
-    install_script       = filesha256("${path.module}/scripts/install-k3s.sh")
-    bootstrap_script     = filesha256("${path.module}/scripts/bootstrap-cluster.sh")
-  }
+# Hetzner sunucusu için SSH bağlantı bilgileri.
+#
+# Sunucu adresi bilerek burada sabit değil: bu repo public ve IP'yi yayınlamak,
+# saldırgana "şu adreste k3s ve parola kasası var" haritasını hediye eder.
+# Gerçek değer git'e girmeyen terraform.tfvars dosyasından okunur.
+variable "server_ip" {
+  description = "Hetzner sunucusunun public IP adresi"
+  type        = string
+}
 
+variable "ssh_user" {
+  description = "SSH kullanıcısı"
+  type        = string
+  default     = "root"
+}
+
+variable "ssh_key_path" {
+  description = "SSH private key yolu"
+  type        = string
+  default     = "~/.ssh/hetzner-dedicated"
+}
+
+locals {
+  server_ip    = var.server_ip
+  ssh_user     = var.ssh_user
+  ssh_key_path = var.ssh_key_path
+}
+
+# K3s kurulumu için null resource
+resource "null_resource" "k3s_install" {
   connection {
     type        = "ssh"
-    host        = var.server_ip
-    user        = var.ssh_user
-    private_key = file(local.ssh_key)
-    timeout     = "5m"
+    user        = local.ssh_user
+    host        = local.server_ip
+    private_key = file(pathexpand(local.ssh_key_path))
   }
 
+  # K3s kurulum scripti
   provisioner "file" {
     source      = "${path.module}/scripts/install-k3s.sh"
     destination = "/tmp/install-k3s.sh"
   }
 
-  provisioner "file" {
-    source      = "${path.module}/scripts/bootstrap-cluster.sh"
-    destination = "/tmp/bootstrap-cluster.sh"
-  }
-
-  # 1) k3s, 2) cert-manager + ClusterIssuers
+  # K3s kurulumunu çalıştır
   provisioner "remote-exec" {
     inline = [
-      "chmod +x /tmp/install-k3s.sh /tmp/bootstrap-cluster.sh",
-      "INSTALL_K3S_VERSION='${var.k3s_version}' /tmp/install-k3s.sh",
-      "CERT_MANAGER_VERSION='${var.cert_manager_version}' ACME_EMAIL='${var.acme_email}' /tmp/bootstrap-cluster.sh",
+      "chmod +x /tmp/install-k3s.sh",
+      "/tmp/install-k3s.sh"
     ]
   }
 
-  # Fetch a kubeconfig pointed at the public IP so kubectl works from anywhere.
+  # K3s config dosyasını yerel makineye indir
   provisioner "local-exec" {
-    command = <<-EOT
-      mkdir -p "$(dirname ${pathexpand(var.kubeconfig_path)})"
-      ssh -i ${local.ssh_key} -o StrictHostKeyChecking=no ${var.ssh_user}@${var.server_ip} \
-        'cat /etc/rancher/k3s/k3s.yaml' \
-        | sed 's/127.0.0.1/${var.server_ip}/g' > ${pathexpand(var.kubeconfig_path)}
-      chmod 600 ${pathexpand(var.kubeconfig_path)}
-    EOT
+    command = "mkdir -p ~/.kube && ssh -i ${local.ssh_key_path} -o StrictHostKeyChecking=no ${local.ssh_user}@${local.server_ip} 'cat /etc/rancher/k3s/k3s.yaml' | sed 's/127.0.0.1/${local.server_ip}/g' > ~/.kube/k3s-config"
   }
+
+  triggers = {
+    always_run = timestamp()
+  }
+}
+
+# Kubeconfig bilgisini çıktı olarak ver
+output "kubeconfig_path" {
+  value       = "~/.kube/k3s-config"
+  description = "K3s cluster için kubeconfig dosya yolu"
+}
+
+output "server_ip" {
+  value       = local.server_ip
+  description = "K3s cluster sunucu IP adresi"
+}
+
+output "kubectl_command" {
+  value       = "kubectl --kubeconfig ~/.kube/k3s-config get nodes"
+  description = "Cluster'a bağlanmak için kubectl komutu"
 }

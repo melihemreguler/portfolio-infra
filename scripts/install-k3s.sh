@@ -1,47 +1,49 @@
-#!/usr/bin/env bash
-# Installs / upgrades k3s on the server. Idempotent: re-running is a no-op
-# (or an in-place upgrade if INSTALL_K3S_VERSION changed).
-#
-# Env:
-#   INSTALL_K3S_VERSION  k3s version to pin, e.g. v1.33.5+k3s1 (optional)
-set -euo pipefail
+#!/bin/bash
+set -e
 
-echo "==> Installing base packages"
-export DEBIAN_FRONTEND=noninteractive
+echo "================================"
+echo "K3s Kurulumu Başlıyor..."
+echo "================================"
+
+# Sistem güncellemeleri
+echo "1. Sistem güncelleniyor..."
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates >/dev/null
 
-echo "==> Installing k3s (${INSTALL_K3S_VERSION:-latest stable})"
-# k3s ships Traefik (ingress), ServiceLB, local-path-provisioner, CoreDNS and
-# metrics-server by default -- exactly the platform we rely on. The official
-# installer is idempotent, so this is safe to run on an existing node.
-# --secrets-encryption: encrypt Secrets at rest in the datastore (AES-CBC),
-# so tokens/passwords aren't stored in plaintext on disk.
-curl -sfL https://get.k3s.io \
-  | INSTALL_K3S_VERSION="${INSTALL_K3S_VERSION:-}" \
-    INSTALL_K3S_EXEC="server --write-kubeconfig-mode=644 --secrets-encryption" \
-    sh -
+# Gerekli paketler
+echo "2. Gerekli paketler kuruluyor..."
+apt-get install -y curl wget apt-transport-https ca-certificates
 
-echo "==> Ensuring k3s service is enabled and running"
-systemctl enable --now k3s
+# K3s kurulumu
+echo "3. K3s kuruluyor..."
+# 600, not 644: /etc/rancher/k3s/k3s.yaml contains a cluster-admin client
+# certificate. World-readable means any local process running as any user owns
+# the whole cluster -- including the namespace holding the password vault.
+# Everything here runs as root, so 600 costs nothing.
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --write-kubeconfig-mode=600" sh -
 
-echo "==> Waiting for the node to become Ready"
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-for _ in $(seq 1 30); do
-  if kubectl get nodes 2>/dev/null | grep -q ' Ready'; then
-    break
-  fi
-  sleep 5
-done
-kubectl wait --for=condition=Ready node --all --timeout=120s
+# K3s servisinin çalıştığından emin ol
+echo "4. K3s servisi kontrol ediliyor..."
+systemctl enable k3s
+systemctl start k3s
+sleep 10
 
-# Open the ports we serve on, only if UFW is active.
-if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-  echo "==> Configuring UFW (6443/80/443)"
-  ufw allow 6443/tcp  # Kubernetes API
-  ufw allow 80/tcp    # HTTP  (ACME http-01 + redirect)
-  ufw allow 443/tcp   # HTTPS
+# K3s durumunu kontrol et
+echo "5. K3s durumu kontrol ediliyor..."
+kubectl get nodes
+
+# Firewall kuralları (optional - eğer UFW kullanıyorsanız)
+if command -v ufw &> /dev/null; then
+    echo "6. Firewall kuralları ayarlanıyor..."
+    ufw allow 6443/tcp  # Kubernetes API
+    ufw allow 443/tcp   # HTTPS
+    ufw allow 80/tcp    # HTTP
 fi
 
-echo "==> k3s ready"
+echo "================================"
+echo "K3s Kurulumu Tamamlandı! ✓"
+echo "================================"
+echo "Cluster bilgileri:"
+kubectl cluster-info
+echo ""
+echo "Node durumu:"
 kubectl get nodes -o wide
