@@ -1,0 +1,26 @@
+# Traefik tuning for the k3s-bundled chart.
+#
+# k3s auto-applies anything dropped into /var/lib/rancher/k3s/server/manifests/,
+# and HelmChartConfig is the supported way to override values of the bundled
+# chart. Do NOT `kubectl patch` the traefik Service directly: helm-controller
+# reconciles the chart on every k3s upgrade and would silently revert it.
+#
+# externalTrafficPolicy: Local preserves the client source IP. With the default
+# `Cluster`, klipper-lb SNATs every request and Vaultwarden logs 10.42.0.1 for
+# everyone. That breaks two things at once: the fail2ban jail watching for failed
+# vault logins has no real IP to ban, and Vaultwarden's per-IP login rate limit
+# collapses into a single shared bucket -- so an attacker can exhaust it and lock
+# the legitimate user out of their own vault.
+#
+# Single-node cluster, so `Local` has no downside: the only node always has a
+# Traefik endpoint.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        externalTrafficPolicy: Local
