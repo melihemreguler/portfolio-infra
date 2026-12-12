@@ -25,7 +25,7 @@ variable "ssh_key_path" {
 variable "k3s_version" {
   type        = string
   description = "k3s version to install (INSTALL_K3S_VERSION). Empty = latest stable channel."
-  default     = "v1.33.5+k3s1"
+  default     = "v1.36.3+k3s1"
 }
 
 variable "cert_manager_version" {
